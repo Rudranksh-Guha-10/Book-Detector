@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Teachable Machine — Book Detector (Simple IF/THEN/ELSE)</title>
+  <style>
+    body{font-family:system-ui,Segoe UI,Roboto,Helvetica,Arial;background:#f3f8ff;color:#0b2545;padding:18px}
+    h1{color:#0b3b68}
+    .row{display:flex;gap:12px;align-items:center}
+    #webcam-container{border-radius:12px;overflow:hidden;display:inline-block;border:6px solid transparent}
+    #output{font-size:20px;padding:10px;margin-top:10px}
+    button{padding:8px 12px;border-radius:8px;border:0;background:#1e90ff;color:white;cursor:pointer}
+    input[type=range]{width:200px}
+    small{display:block;color:#375a86}
+    .status{margin-top:8px;color:#184e7a}
+    .note{background:#eaf4ff;padding:10px;border-radius:8px;margin-top:12px}
+    pre{background:#fff;border-radius:8px;padding:12px;overflow:auto}
+  </style>
+</head>
+<body>
+  <h1>Teachable Machine — Simple Book Detector</h1>
+  <p>This is a single-file example that loads a Teachable Machine image model and runs a very simple IF / THEN / ELSE decision:
+    if the top prediction is "Book" with probability &gt; threshold → show "Book detected" else show "Not a book".
+  </p>
+
+  <!-- UI -->
+  <div class="row">
+    <div id="webcam-container"></div>
+    <div style="min-width:260px">
+      <div id="output">Waiting for model...</div>
+      <div class="status" id="status">Model not loaded</div>
+
+      <div style="margin-top:10px">
+        <button id="btnStart">Start Webcam</button>
+        <button id="btnStop">Stop Webcam</button>
+        <button id="btnToggleSound">🔈 Toggle Sound</button>
+      </div>
+
+      <div style="margin-top:10px">
+        <label>Threshold: <span id="thVal">0.80</span></label><br>
+        <input id="threshold" type="range" min="0" max="1" step="0.01" value="0.8">
+        <small>Only detect as Book if probability &gt; threshold</small>
+      </div>
+
+      <div class="note">
+        <strong>Quick steps:</strong>
+        <ol>
+          <li>Export your Teachable Machine Image model and place the model files in a folder named <code>model</code> next to this HTML (see section below for exact files needed).</li>
+          <li>Open this file from a web server (recommended) or allow camera access when opening directly.<br>
+              (If camera doesn't work, run: <code>python -m http.server 8000</code> in this folder and open <code>http://localhost:8000</code>.)</li>
+          <li>Click <em>Start Webcam</em>. The page will load the model and begin predictions automatically.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden audio to play a beep when book detected -->
+  <audio id="beep" src="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA="></audio>
+
+  <!-- SCRIPT: replace MODEL_URL below with your exported model folder path (default: ./model/) -->
+  <script type="module">
+    // ============ CONFIG: change this to the folder that contains model.json + metadata.json + weights.bin ==========
+    const MODEL_URL = './model/'; // <-- change this if your model is in a different path
+    const BOOK_CLASS_NAME = 'Book'; // <-- set this to the exact class name you used in Teachable Machine (case-sensitive)
+    // ============================================================================================================
+
+    // Teachable Machine image lib (UMD) — load dynamically so this file stays single-file.
+    // If you prefer a static script tag, replace with a <script src=...> in the head.
+    const tmScript = document.createElement('script');
+    tmScript.src = 'https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8.7/dist/teachablemachine-image.min.js';
+    document.head.appendChild(tmScript);
+
+    // UI refs
+    const output = document.getElementById('output');
+    const status = document.getElementById('status');
+    const webcamContainer = document.getElementById('webcam-container');
+    const btnStart = document.getElementById('btnStart');
+    const btnStop = document.getElementById('btnStop');
+    const thresholdInput = document.getElementById('threshold');
+    const thVal = document.getElementById('thVal');
+    const beep = document.getElementById('beep');
+    const btnToggleSound = document.getElementById('btnToggleSound');
+
+    let model, webcam, isPlaying=false, soundOn=false, rafId;
+
+    // update threshold display
+    thresholdInput.addEventListener('input', ()=> thVal.innerText = Number(thresholdInput.value).toFixed(2));
+
+    btnToggleSound.addEventListener('click', ()=> { soundOn = !soundOn; btnToggleSound.innerText = soundOn ? '🔊 Sound ON' : '🔈 Toggle Sound'; });
+
+    btnStart.addEventListener('click', startWebcam);
+    btnStop.addEventListener('click', stopWebcam);
+
+    // Load model after tm lib loads
+    tmScript.onload = async () => {
+      try{
+        status.innerText = 'Loading model...';
+        model = await window.tmImage.load(MODEL_URL + 'model.json', MODEL_URL + 'metadata.json');
+        status.innerText = 'Model loaded. Classes: ' + model.getTotalClasses();
+        output.innerText = 'Model ready — click "Start Webcam"';
+      } catch (err) {
+        status.innerText = 'Error loading model. Make sure model.json and metadata.json exist in ' + MODEL_URL;
+        console.error(err);
+      }
+    };
+
+    async function startWebcam(){
+      if(!model){ alert('Model not loaded yet.'); return; }
+      if(isPlaying) return;
+      // create webcam instance: width, height, flip
+      webcam = new window.tmImage.Webcam(320, 320, true);
+      await webcam.setup(); // request camera access
+      await webcam.play();
+      webcamContainer.innerHTML = '';
+      webcamContainer.appendChild(webcam.canvas);
+      isPlaying = true;
+      output.innerText = 'Webcam started — predicting...';
+      loopPredict();
+    }
+
+    async function stopWebcam(){
+      if(!isPlaying) return;
+      cancelAnimationFrame(rafId);
+      webcam.stop();
+      webcamContainer.innerHTML = '';
+      isPlaying = false;
+      output.innerText = 'Webcam stopped.';
+    }
+
+    async function loopPredict(){
+      if(!isPlaying) return;
+      webcam.update();
+      await predictOnce();
+      rafId = requestAnimationFrame(loopPredict);
+    }
+
+    // ---------- CORE: one IF/THEN/ELSE decision (keeps it minimal) ----------
+    async function predictOnce(){
+      // get predictions for each class
+      const prediction = await model.predict(webcam.canvas);
+      // prediction is an array of objects: {className, probability}
+      // find top by probability
+      prediction.sort((a,b)=> b.probability - a.probability);
+      const top = prediction[0];
+
+      const threshold = Number(thresholdInput.value);
+
+      // SIMPLE IF/THEN/ELSE: change behavior here
+      if(top.className === BOOK_CLASS_NAME && top.probability > threshold){
+        // IF: it's a Book with high confidence
+        output.innerText = `📘 Book detected — ${ (top.probability*100).toFixed(1) }%`;
+        // visual cue: green border
+        document.getElementById('webcam-container').style.borderColor = '#2ecc71';
+        if(soundOn) beep.play().catch(()=>{});
+      } else {
+        // ELSE: not a book
+        output.innerText = `❌ Not a book — ${ (top.className) } (${ (top.probability*100).toFixed(1) }%)`;
+        document.getElementById('webcam-container').style.borderColor = 'transparent';
+      }
+    }
+
+    // ========== Helpful debug helpers (optional) ==========
+    // Press space to run a single prediction while webcam running
+    window.addEventListener('keydown', async (e)=>{
+      if(e.code === 'Space' && isPlaying){ await predictOnce(); }
+    });
+
+    // If you'd like to see all predictions for debugging, uncomment this function and call it instead of predictOnce()
+    /*
+    async function debugPredict(){
+      const pred = await model.predict(webcam.canvas);
+      pred.sort((a,b)=>b.probability-a.probability);
+      output.innerText = pred.map(p=>`${p.className}: ${(p.probability*100).toFixed(1)}%`).join('\n');
+    }
+    */
+
+    // ========== End of file ==========
+  </script>
+
+  <!-- ========== USAGE NOTES (keep as a quick reference) ========== -->
+  <hr>
+  <h3>Files required from Teachable Machine export</h3>
+  <pre>
+  model/
+    ├─ model.json
+    ├─ metadata.json
+    └─ weights.bin (and possibly other binary shard files)
+  </pre>
+  <p>If you exported the model from Teachable Machine, simply download the zipped model, unzip next to this HTML, and make sure the <code>MODEL_URL</code> in the script matches the folder name.</p>
+
+  <h3>Troubleshooting</h3>
+  <ul>
+    <li>If camera permission is blocked, click the lock icon in the browser URL bar and allow Camera.</li>
+    <li>If nothing loads, open browser console (F12) and watch for 404 errors — it usually means <code>model.json</code> wasn't found at the path you set.</li>
+    <li>Chrome/Edge sometimes block camera access for local files — use a tiny HTTP server: <code>python -m http.server</code> (Python 3) and visit <code>http://localhost:8000</code>.</li>
+  </ul>
+
+  <hr>
+  <p style="font-size:12px;color:#445">Made for simple IF/THEN/ELSE testing. If you want more advanced actions (bounding boxes, multiple-class responses, sending web requests when a book is detected), I can extend this. — Enjoy!</p>
+</body>
+</html>
